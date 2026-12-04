@@ -120,7 +120,7 @@ export function PhotoCanvas() {
               aria-label={`View ${photo.title}`}
             >
               {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={photo.src} alt={photo.title} draggable={false} className="h-full w-full rounded-sm object-cover" />
+              <img src={photo.src} alt={photo.caption} draggable={false} className="h-full w-full rounded-sm object-cover" />
               <span className="photo-label pointer-events-none absolute left-1/2 top-1/2 whitespace-nowrap border border-foreground bg-background px-2.5 py-1 text-[13px] text-foreground opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">{photo.title}</span>
             </motion.button>
           </div>
@@ -143,8 +143,8 @@ export function PhotoCanvas() {
             <button type="button" autoFocus onClick={() => { setSelected(null); setAboutOpen(false) }} className="absolute right-5 top-4 z-10 rounded-full bg-background px-2.5 py-1 text-xl leading-none text-foreground" aria-label="Close dialog">×</button>
             {selected ? <>
               {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={selected.src} alt={selected.title} className="max-h-[60dvh] w-full rounded-sm object-cover" />
-              <div className="flex items-end justify-between gap-6"><div className="flex flex-col gap-1"><h2 id="dialog-title" className="text-xl font-medium tracking-tight">{selected.title}</h2><p className="text-sm leading-relaxed text-muted-foreground">{selected.caption}</p></div><span className="text-sm text-muted-foreground">{selected.year}</span></div>
+              <img src={selected.src} alt={selected.caption} className="max-h-[60dvh] w-full rounded-sm object-contain" />
+              <div className="flex items-end justify-between gap-6"><div className="flex flex-col gap-1"><h2 id="dialog-title" className="text-xl font-medium tracking-tight">{selected.title}</h2><p className="text-sm leading-relaxed text-muted-foreground">{selected.caption}</p></div>{selected.year && <span className="text-sm text-muted-foreground">{selected.year}</span>}</div>
             </> : <div className="flex flex-col gap-4 py-8"><p className="text-xs text-muted-foreground">A little introduction</p><h2 id="dialog-title" className="text-3xl font-medium tracking-tight">Hello, fellow wanderer.</h2><p className="max-w-md text-sm leading-relaxed text-muted-foreground">This is a little collection of places, passing moments, and views worth holding on to. Take your time and look around.</p></div>}
           </motion.section>
         </motion.div>}
