@@ -14,7 +14,7 @@ const marks = {
 
 export type BrandName = keyof typeof marks | 'linkedin' | 'photoshop' | 'illustrator'
 
-export function BrandIcon({ name, className = 'h-5 w-5' }: { name: BrandName; className?: string }) {
+export function BrandIcon({ name, className = 'h-6 w-6' }: { name: BrandName; className?: string }) {
   if (name === 'photoshop' || name === 'illustrator') {
     return <svg viewBox="0 0 36 36" className={className} aria-hidden="true"><rect width="36" height="36" rx="7" fill="currentColor" /><text x="18" y="24" textAnchor="middle" fill="var(--background)" fontSize="16" fontWeight="600" fontFamily="sans-serif">{name === 'photoshop' ? 'Ps' : 'Ai'}</text></svg>
   }
