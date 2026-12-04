@@ -4,10 +4,28 @@ import { motion, AnimatePresence, useReducedMotion } from 'framer-motion'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { photos, type Photo } from '@/data/photos'
 import Link from 'next/link'
+import { VisitorCounter } from './visitor-counter'
 
-const FIELD_WIDTH = 2400
-const FIELD_HEIGHT = 1600
+const FIELD_WIDTH = 3000
+const FIELD_HEIGHT = 2000
+const GRID_COLUMNS = 8
+const GRID_ROWS = 5
 const mod = (value: number, size: number) => ((value % size) + size) % size
+
+const layout = photos.map((photo, index) => {
+  const cell = (index * 17) % (GRID_COLUMNS * GRID_ROWS - 1) + 1
+  const column = cell % GRID_COLUMNS
+  const row = Math.floor(cell / GRID_COLUMNS)
+  const [aspectWidth, aspectHeight] = photo.aspectRatio.split('/').map(Number)
+  const height = photo.width * aspectHeight / aspectWidth
+  const jitterX = ((index * 19) % 11) - 5
+  const jitterY = ((index * 23) % 11) - 5
+
+  return {
+    x: (column + 0.5) * FIELD_WIDTH / GRID_COLUMNS - photo.width / 2 + jitterX,
+    y: (row + 0.5) * FIELD_HEIGHT / GRID_ROWS - height / 2 + jitterY,
+  }
+})
 
 export function PhotoCanvas() {
   const canvasRef = useRef<HTMLDivElement>(null)
@@ -40,8 +58,8 @@ export function PhotoCanvas() {
         if (!node) return
         const width = Math.max(FIELD_WIDTH, viewportWidth + 400)
         const height = Math.max(FIELD_HEIGHT, viewportHeight + 400)
-        const x = mod(photo.x + position.current.x + 350, width) - 350
-        const y = mod(photo.y + position.current.y + 350, height) - 350
+        const x = mod(layout[index].x + position.current.x + 350, width) - 350
+        const y = mod(layout[index].y + position.current.y + 350, height) - 350
         const drift = reducedMotion ? 0 : Math.sin(time / 1800 + index * 1.4) * 3
         node.style.transform = `translate3d(${x}px, ${y + drift}px, 0) rotate(${photo.rotation}deg)`
       })
@@ -50,6 +68,25 @@ export function PhotoCanvas() {
     frame = requestAnimationFrame(animate)
     return () => cancelAnimationFrame(frame)
   }, [reducedMotion])
+
+  useEffect(() => {
+    const canvas = canvasRef.current
+    if (!canvas) return
+
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault()
+      const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? canvas.clientHeight : 1
+      const deltaX = (event.shiftKey && event.deltaX === 0 ? event.deltaY : event.deltaX) * unit
+      const deltaY = (event.shiftKey && event.deltaX === 0 ? 0 : event.deltaY) * unit
+      position.current.x -= deltaX
+      position.current.y -= deltaY
+      velocity.current = { x: -deltaX * 0.15, y: -deltaY * 0.15 }
+      setDragged(true)
+    }
+
+    canvas.addEventListener('wheel', onWheel, { passive: false })
+    return () => canvas.removeEventListener('wheel', onWheel)
+  }, [])
 
   useEffect(() => {
     if (!selected) return
@@ -78,7 +115,7 @@ export function PhotoCanvas() {
       <div
         ref={canvasRef}
         className={`canvas absolute inset-0 touch-none ${isDragging ? 'cursor-grabbing' : 'cursor-grab'}`}
-        aria-label="Photo canvas. Drag to explore or use the arrow keys."
+        aria-label="Photo canvas. Drag, scroll, or use the arrow keys to explore."
         tabIndex={0}
         onKeyDown={(event) => {
           const directions: Record<string, [number, number]> = { ArrowLeft: [100, 0], ArrowRight: [-100, 0], ArrowUp: [0, 100], ArrowDown: [0, -100] }
@@ -86,7 +123,7 @@ export function PhotoCanvas() {
           if (direction) { event.preventDefault(); position.current.x += direction[0]; position.current.y += direction[1]; setDragged(true) }
         }}
         onPointerDown={(event) => {
-          if (event.button !== 0) return
+          if (event.pointerType !== 'touch' && event.button !== 0) return
           pointer.current = { active: true, startX: event.clientX, startY: event.clientY, lastX: event.clientX, lastY: event.clientY, distance: 0 }
           velocity.current = { x: 0, y: 0 }
           event.currentTarget.setPointerCapture(event.pointerId)
@@ -127,7 +164,7 @@ export function PhotoCanvas() {
         ))}
       </div>
 
-      <header className="pointer-events-none fixed left-6 top-7 z-30 flex max-w-[320px] flex-col items-start gap-4 sm:left-12 sm:top-12 sm:max-w-[420px]">
+      <header className="pointer-events-none fixed left-2 top-3 z-30 flex max-w-[352px] flex-col items-start gap-4 rounded-xl bg-background/95 p-4 sm:left-8 sm:top-8 sm:max-w-[452px]">
         <p className="text-xs text-muted-foreground">Photo journal</p>
         <h1 className="text-balance text-[28px] font-medium leading-[1.14] tracking-[-0.045em] sm:text-[32px]">Views I loved and <span className="text-soft">took back with me</span></h1>
         <Link href="/about" className="pointer-events-auto rounded-full border border-border bg-background px-4 py-1.5 text-[13px] text-foreground shadow-sm transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-foreground">Meet the storyteller</Link>
@@ -136,6 +173,8 @@ export function PhotoCanvas() {
       <AnimatePresence>
         {!dragged && <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 8 }} transition={{ duration: 0.35 }} className="pointer-events-none fixed bottom-8 left-1/2 z-30 -translate-x-1/2 whitespace-nowrap rounded-full bg-muted px-3.5 py-1.5 text-[13px] text-muted-foreground">Drag to explore <span aria-hidden="true" className="ml-1">↗</span></motion.div>}
       </AnimatePresence>
+
+      <VisitorCounter />
 
       <AnimatePresence>
         {selected && <motion.div className="modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-5" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={() => setSelected(null)}>
