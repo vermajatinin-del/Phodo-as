@@ -3,10 +3,29 @@
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { photos, type Photo } from '@/data/photos'
+import Link from 'next/link'
+import { VisitorCounter } from './visitor-counter'
 
-const FIELD_WIDTH = 2400
-const FIELD_HEIGHT = 1600
+const FIELD_WIDTH = 3000
+const FIELD_HEIGHT = 2400
+const GRID_COLUMNS = 8
+const GRID_ROWS = 6
 const mod = (value: number, size: number) => ((value % size) + size) % size
+
+const layout = photos.map((photo, index) => {
+  const cell = (index * 17) % (GRID_COLUMNS * GRID_ROWS - 1) + 1
+  const column = cell % GRID_COLUMNS
+  const row = Math.floor(cell / GRID_COLUMNS)
+  const [aspectWidth, aspectHeight] = photo.aspectRatio.split('/').map(Number)
+  const height = photo.width * aspectHeight / aspectWidth
+  const jitterX = ((index * 19) % 11) - 5
+  const jitterY = ((index * 23) % 11) - 5
+
+  return {
+    x: (column + 0.5) * FIELD_WIDTH / GRID_COLUMNS - photo.width / 2 + jitterX,
+    y: (row + 0.5) * FIELD_HEIGHT / GRID_ROWS - height / 2 + jitterY,
+  }
+})
 
 export function PhotoCanvas() {
   const canvasRef = useRef<HTMLDivElement>(null)
@@ -17,7 +36,6 @@ export function PhotoCanvas() {
   const [dragged, setDragged] = useState(false)
   const [isDragging, setIsDragging] = useState(false)
   const [selected, setSelected] = useState<Photo | null>(null)
-  const [aboutOpen, setAboutOpen] = useState(false)
   const reducedMotion = useReducedMotion()
 
   useEffect(() => {
@@ -40,8 +58,8 @@ export function PhotoCanvas() {
         if (!node) return
         const width = Math.max(FIELD_WIDTH, viewportWidth + 400)
         const height = Math.max(FIELD_HEIGHT, viewportHeight + 400)
-        const x = mod(photo.x + position.current.x + 350, width) - 350
-        const y = mod(photo.y + position.current.y + 350, height) - 350
+        const x = mod(layout[index].x + position.current.x + 350, width) - 350
+        const y = mod(layout[index].y + position.current.y + 350, height) - 350
         const drift = reducedMotion ? 0 : Math.sin(time / 1800 + index * 1.4) * 3
         node.style.transform = `translate3d(${x}px, ${y + drift}px, 0) rotate(${photo.rotation}deg)`
       })
@@ -52,13 +70,32 @@ export function PhotoCanvas() {
   }, [reducedMotion])
 
   useEffect(() => {
-    if (!selected && !aboutOpen) return
+    const canvas = canvasRef.current
+    if (!canvas) return
+
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault()
+      const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? canvas.clientHeight : 1
+      const deltaX = (event.shiftKey && event.deltaX === 0 ? event.deltaY : event.deltaX) * unit
+      const deltaY = (event.shiftKey && event.deltaX === 0 ? 0 : event.deltaY) * unit
+      position.current.x -= deltaX
+      position.current.y -= deltaY
+      velocity.current = { x: -deltaX * 0.15, y: -deltaY * 0.15 }
+      setDragged(true)
+    }
+
+    canvas.addEventListener('wheel', onWheel, { passive: false })
+    return () => canvas.removeEventListener('wheel', onWheel)
+  }, [])
+
+  useEffect(() => {
+    if (!selected) return
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') { setSelected(null); setAboutOpen(false) }
+      if (event.key === 'Escape') setSelected(null)
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [selected, aboutOpen])
+  }, [selected])
 
   const endPointer = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
     if (!pointer.current.active) return
@@ -78,7 +115,7 @@ export function PhotoCanvas() {
       <div
         ref={canvasRef}
         className={`canvas absolute inset-0 touch-none ${isDragging ? 'cursor-grabbing' : 'cursor-grab'}`}
-        aria-label="Photo canvas. Drag to explore or use the arrow keys."
+        aria-label="Photo canvas. Drag, scroll, or use the arrow keys to explore."
         tabIndex={0}
         onKeyDown={(event) => {
           const directions: Record<string, [number, number]> = { ArrowLeft: [100, 0], ArrowRight: [-100, 0], ArrowUp: [0, 100], ArrowDown: [0, -100] }
@@ -86,7 +123,7 @@ export function PhotoCanvas() {
           if (direction) { event.preventDefault(); position.current.x += direction[0]; position.current.y += direction[1]; setDragged(true) }
         }}
         onPointerDown={(event) => {
-          if (event.button !== 0) return
+          if (event.pointerType !== 'touch' && event.button !== 0) return
           pointer.current = { active: true, startX: event.clientX, startY: event.clientY, lastX: event.clientX, lastY: event.clientY, distance: 0 }
           velocity.current = { x: 0, y: 0 }
           event.currentTarget.setPointerCapture(event.pointerId)
@@ -108,7 +145,7 @@ export function PhotoCanvas() {
         onPointerCancel={() => { pointer.current.active = false; velocity.current = { x: 0, y: 0 }; setIsDragging(false) }}
       >
         {photos.map((photo, index) => (
-          <div key={photo.id} ref={(node) => { cardRefs.current[index] = node }} className="photo-position absolute left-0 top-0" style={{ width: photo.width, zIndex: index + 1 }}>
+          <div key={photo.id} ref={(node) => { cardRefs.current[index] = node }} className="photo-position absolute left-0 top-0" style={{ width: photo.width, zIndex: (index % 20) + 1 }}>
             <motion.button
               type="button"
               data-photo-id={photo.id}
@@ -120,32 +157,32 @@ export function PhotoCanvas() {
               aria-label={`View ${photo.title}`}
             >
               {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={photo.src} alt={photo.title} draggable={false} className="h-full w-full rounded-sm object-cover" />
+              <img src={photo.src} alt={photo.caption} draggable={false} className="h-full w-full rounded-sm object-cover" />
               <span className="photo-label pointer-events-none absolute left-1/2 top-1/2 whitespace-nowrap border border-foreground bg-background px-2.5 py-1 text-[13px] text-foreground opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">{photo.title}</span>
             </motion.button>
           </div>
         ))}
       </div>
 
-      <header className="pointer-events-none fixed left-6 top-7 z-30 flex max-w-[320px] flex-col items-start gap-4 sm:left-12 sm:top-12 sm:max-w-[420px]">
+      <header className="pointer-events-none fixed left-2 top-3 z-30 flex max-w-[352px] flex-col items-start gap-4 rounded-xl bg-background/95 p-4 sm:left-8 sm:top-8 sm:max-w-[452px]">
         <p className="text-xs text-muted-foreground">Photo journal</p>
         <h1 className="text-balance text-[28px] font-medium leading-[1.14] tracking-[-0.045em] sm:text-[32px]">Views I loved and <span className="text-soft">took back with me</span></h1>
-        <button type="button" onClick={() => setAboutOpen(true)} className="pointer-events-auto rounded-full border border-border bg-background px-4 py-1.5 text-[13px] text-foreground shadow-sm transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-foreground">Meet the storyteller</button>
+        <Link href="/about" className="pointer-events-auto rounded-full border border-border bg-background px-4 py-1.5 text-[13px] text-foreground shadow-sm transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-foreground">Meet the storyteller</Link>
       </header>
 
       <AnimatePresence>
         {!dragged && <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 8 }} transition={{ duration: 0.35 }} className="pointer-events-none fixed bottom-8 left-1/2 z-30 -translate-x-1/2 whitespace-nowrap rounded-full bg-muted px-3.5 py-1.5 text-[13px] text-muted-foreground">Drag to explore <span aria-hidden="true" className="ml-1">↗</span></motion.div>}
       </AnimatePresence>
 
+      <VisitorCounter />
+
       <AnimatePresence>
-        {(selected || aboutOpen) && <motion.div className="modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-5" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={() => { setSelected(null); setAboutOpen(false) }}>
+        {selected && <motion.div className="modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-5" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={() => setSelected(null)}>
           <motion.section role="dialog" aria-modal="true" aria-labelledby="dialog-title" initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 12 }} className="dialog relative flex max-h-[90dvh] w-full max-w-xl flex-col gap-5 overflow-auto rounded-sm bg-background p-5 text-foreground shadow-xl sm:p-7" onClick={(event) => event.stopPropagation()}>
-            <button type="button" autoFocus onClick={() => { setSelected(null); setAboutOpen(false) }} className="absolute right-5 top-4 z-10 rounded-full bg-background px-2.5 py-1 text-xl leading-none text-foreground" aria-label="Close dialog">×</button>
-            {selected ? <>
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={selected.src} alt={selected.title} className="max-h-[60dvh] w-full rounded-sm object-cover" />
-              <div className="flex items-end justify-between gap-6"><div className="flex flex-col gap-1"><h2 id="dialog-title" className="text-xl font-medium tracking-tight">{selected.title}</h2><p className="text-sm leading-relaxed text-muted-foreground">{selected.caption}</p></div><span className="text-sm text-muted-foreground">{selected.year}</span></div>
-            </> : <div className="flex flex-col gap-4 py-8"><p className="text-xs text-muted-foreground">A little introduction</p><h2 id="dialog-title" className="text-3xl font-medium tracking-tight">Hello, fellow wanderer.</h2><p className="max-w-md text-sm leading-relaxed text-muted-foreground">This is a little collection of places, passing moments, and views worth holding on to. Take your time and look around.</p></div>}
+            <button type="button" autoFocus onClick={() => setSelected(null)} className="absolute right-5 top-4 z-10 rounded-full bg-background px-2.5 py-1 text-xl leading-none text-foreground" aria-label="Close dialog">×</button>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={selected.src} alt={selected.caption} className="max-h-[60dvh] w-full rounded-sm object-contain" />
+            <div className="flex items-end justify-between gap-6"><div className="flex flex-col gap-1"><h2 id="dialog-title" className="text-xl font-medium tracking-tight">{selected.title}</h2><p className="text-sm leading-relaxed text-muted-foreground">{selected.caption}</p></div>{selected.year && <span className="text-sm text-muted-foreground">{selected.year}</span>}</div>
           </motion.section>
         </motion.div>}
       </AnimatePresence>
