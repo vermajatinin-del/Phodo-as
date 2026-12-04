@@ -38,8 +38,8 @@ export function VisitorCounter() {
   if (count == null) return null
 
   return (
-    <div className="pointer-events-none fixed bottom-8 right-6 z-30 flex items-center gap-2 rounded-full border border-border bg-background px-3 py-1 text-sm text-foreground/70">
-      <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-visitor-accent motion-safe:animate-pulse" />
+    <div className="visitor-counter fixed bottom-8 right-6 z-40 inline-flex items-center gap-2 overflow-hidden rounded-full px-3.5 py-1.5 text-[13px] font-medium tracking-[-0.01em] tabular-nums">
+      <span aria-hidden="true" className="visitor-counter-dot h-2 w-2 rounded-full motion-safe:animate-pulse" />
       <span>{new Intl.NumberFormat('en').format(count)} {count === 1 ? 'explorer' : 'explorers'}</span>
     </div>
   )
