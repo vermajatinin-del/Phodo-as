@@ -7,9 +7,9 @@ import Link from 'next/link'
 import { VisitorCounter } from './visitor-counter'
 
 const FIELD_WIDTH = 3000
-const FIELD_HEIGHT = 2000
+const FIELD_HEIGHT = 2400
 const GRID_COLUMNS = 8
-const GRID_ROWS = 5
+const GRID_ROWS = 6
 const mod = (value: number, size: number) => ((value % size) + size) % size
 
 const layout = photos.map((photo, index) => {
