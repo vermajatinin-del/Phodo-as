@@ -9,6 +9,7 @@
   --color-border: var(--border);
   --color-soft: var(--soft);
   --color-visitor-accent: var(--visitor-accent);
+  --color-loader-muted: var(--loader-muted);
   --font-sans: 'Geist', 'Geist Fallback', sans-serif;
   --font-mono: 'Geist Mono', 'Geist Mono Fallback', monospace;
 }
@@ -22,6 +23,7 @@
   --border: #e5e5e5;
   --soft: #8e8e8e;
   --visitor-accent: #4c8f64;
+  --loader-muted: #888888;
 }
 
 * { box-sizing: border-box; }

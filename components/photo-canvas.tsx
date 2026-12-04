@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { photos, type Photo } from '@/data/photos'
 import Link from 'next/link'
 import { VisitorCounter } from './visitor-counter'
+import { DarkroomLoader, type LoaderStage, type PrintTarget } from './darkroom-loader'
 
 const FIELD_WIDTH = 3000
 const FIELD_HEIGHT = 2400
@@ -37,6 +38,79 @@ export function PhotoCanvas() {
   const [isDragging, setIsDragging] = useState(false)
   const [selected, setSelected] = useState<Photo | null>(null)
   const reducedMotion = useReducedMotion()
+  const [loaderStage, setLoaderStage] = useState<LoaderStage>('checking')
+  const [loaderPrints, setLoaderPrints] = useState<Photo[]>([])
+  const [loaderTargets, setLoaderTargets] = useState<Record<string, PrintTarget>>({})
+  const [loaderViewport, setLoaderViewport] = useState({ width: 0, height: 0 })
+  const loaderStageRef = useRef(loaderStage)
+  loaderStageRef.current = loaderStage
+
+  useEffect(() => {
+    const sessionKey = 'photo-journal-darkroom-seen'
+    try {
+      if (sessionStorage.getItem(sessionKey) === '1') {
+        setLoaderStage('done')
+        return
+      }
+    } catch {}
+
+    let cancelled = false
+    const timers: number[] = []
+    const viewport = { width: window.innerWidth, height: window.innerHeight }
+    const fieldWidth = Math.max(FIELD_WIDTH, viewport.width + 400)
+    const fieldHeight = Math.max(FIELD_HEIGHT, viewport.height + 400)
+    const chosen = photos.map((photo, index) => {
+      const [aspectWidth, aspectHeight] = photo.aspectRatio.split('/').map(Number)
+      const x = mod(layout[index].x + 350, fieldWidth) - 350 + photo.width / 2
+      const y = mod(layout[index].y + 350, fieldHeight) - 350 + photo.width * aspectHeight / aspectWidth / 2
+      return { photo, distance: Math.hypot(x - viewport.width / 2, y - viewport.height / 2) }
+    }).sort((a, b) => a.distance - b.distance).slice(0, 8).map(({ photo }) => photo)
+
+    setLoaderViewport(viewport)
+    setLoaderPrints(chosen)
+    setLoaderStage('loading')
+
+    const imageRequests: HTMLImageElement[] = []
+    const loaded = Promise.all(photos.map((photo) => new Promise<void>((resolve) => {
+      const image = new Image()
+      imageRequests.push(image)
+      image.onload = () => resolve()
+      image.onerror = () => resolve()
+      image.src = photo.src
+    })))
+    const minimum = new Promise<void>((resolve) => { timers.push(window.setTimeout(resolve, 1400)) })
+    const timeout = new Promise<void>((resolve) => { timers.push(window.setTimeout(resolve, 15000)) })
+
+    Promise.all([Promise.race([loaded, timeout]), minimum]).then(() => {
+      if (cancelled) return
+      const currentViewport = { width: window.innerWidth, height: window.innerHeight }
+      const targets: Record<string, PrintTarget> = {}
+      chosen.forEach((photo) => {
+        const index = photos.indexOf(photo)
+        const bounds = cardRefs.current[index]?.getBoundingClientRect()
+        if (bounds) targets[photo.id] = {
+          x: bounds.left + bounds.width / 2,
+          y: bounds.top + bounds.height / 2,
+          width: photo.width,
+          rotation: photo.rotation,
+        }
+      })
+      setLoaderViewport(currentViewport)
+      setLoaderTargets(targets)
+      setLoaderStage('dispersing')
+      timers.push(window.setTimeout(() => {
+        if (cancelled) return
+        try { sessionStorage.setItem(sessionKey, '1') } catch {}
+        setLoaderStage('done')
+      }, window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 150 : 900))
+    })
+
+    return () => {
+      cancelled = true
+      timers.forEach(window.clearTimeout)
+      imageRequests.forEach((image) => { image.onload = null; image.onerror = null })
+    }
+  }, [])
 
   useEffect(() => {
     let frame = 0
@@ -60,7 +134,7 @@ export function PhotoCanvas() {
         const height = Math.max(FIELD_HEIGHT, viewportHeight + 400)
         const x = mod(layout[index].x + position.current.x + 350, width) - 350
         const y = mod(layout[index].y + position.current.y + 350, height) - 350
-        const drift = reducedMotion ? 0 : Math.sin(time / 1800 + index * 1.4) * 3
+        const drift = reducedMotion || loaderStageRef.current !== 'done' ? 0 : Math.sin(time / 1800 + index * 1.4) * 3
         node.style.transform = `translate3d(${x}px, ${y + drift}px, 0) rotate(${photo.rotation}deg)`
       })
       frame = requestAnimationFrame(animate)
@@ -114,6 +188,7 @@ export function PhotoCanvas() {
     <main className="journal relative h-dvh w-screen select-none overflow-hidden bg-background text-foreground">
       <div
         ref={canvasRef}
+        inert={loaderStage !== 'done'}
         className={`canvas absolute inset-0 touch-none ${isDragging ? 'cursor-grabbing' : 'cursor-grab'}`}
         aria-label="Photo canvas. Drag, scroll, or use the arrow keys to explore."
         tabIndex={0}
@@ -145,7 +220,7 @@ export function PhotoCanvas() {
         onPointerCancel={() => { pointer.current.active = false; velocity.current = { x: 0, y: 0 }; setIsDragging(false) }}
       >
         {photos.map((photo, index) => (
-          <div key={photo.id} ref={(node) => { cardRefs.current[index] = node }} className="photo-position absolute left-0 top-0" style={{ width: photo.width, zIndex: (index % 20) + 1 }}>
+          <div key={photo.id} ref={(node) => { cardRefs.current[index] = node }} className="photo-position absolute left-0 top-0" style={{ width: photo.width, zIndex: (index % 20) + 1, opacity: loaderStage !== 'done' && loaderPrints.includes(photo) ? 0 : undefined }}>
             <motion.button
               type="button"
               data-photo-id={photo.id}
@@ -164,17 +239,19 @@ export function PhotoCanvas() {
         ))}
       </div>
 
-      <header className="pointer-events-none fixed left-2 top-3 z-30 flex max-w-[352px] flex-col items-start gap-4 rounded-xl bg-background/95 p-4 sm:left-8 sm:top-8 sm:max-w-[452px]">
+      <motion.header inert={loaderStage !== 'done'} initial={false} animate={{ opacity: loaderStage === 'done' || loaderStage === 'dispersing' ? 1 : 0 }} transition={{ duration: reducedMotion ? 0.15 : 0.65 }} className="pointer-events-none fixed left-2 top-3 z-30 flex max-w-[352px] flex-col items-start gap-4 rounded-xl bg-background/95 p-4 sm:left-8 sm:top-8 sm:max-w-[452px]">
         <p className="text-xs text-muted-foreground">Photo journal</p>
         <h1 className="text-balance text-[28px] font-medium leading-[1.14] tracking-[-0.045em] sm:text-[32px]">Views I loved and <span className="text-soft">took back with me</span></h1>
         <Link href="/about" className="pointer-events-auto rounded-full border border-border bg-background px-4 py-1.5 text-[13px] text-foreground shadow-sm transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-foreground">Meet the storyteller</Link>
-      </header>
+      </motion.header>
 
       <AnimatePresence>
-        {!dragged && <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 8 }} transition={{ duration: 0.35 }} className="pointer-events-none fixed bottom-8 left-1/2 z-30 -translate-x-1/2 whitespace-nowrap rounded-full bg-muted px-3.5 py-1.5 text-[13px] text-muted-foreground">Drag to explore <span aria-hidden="true" className="ml-1">↗</span></motion.div>}
+        {loaderStage === 'done' && !dragged && <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 8 }} transition={{ duration: 0.35 }} className="pointer-events-none fixed bottom-8 left-1/2 z-30 -translate-x-1/2 whitespace-nowrap rounded-full bg-muted px-3.5 py-1.5 text-[13px] text-muted-foreground">Drag to explore <span aria-hidden="true" className="ml-1">↗</span></motion.div>}
       </AnimatePresence>
 
       <VisitorCounter />
+
+      <DarkroomLoader stage={loaderStage} prints={loaderPrints} targets={loaderTargets} viewport={loaderViewport} reducedMotion={reducedMotion} />
 
       <AnimatePresence>
         {selected && <motion.div className="modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-5" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={() => setSelected(null)}>
