@@ -108,7 +108,7 @@ export function PhotoCanvas() {
         onPointerCancel={() => { pointer.current.active = false; velocity.current = { x: 0, y: 0 }; setIsDragging(false) }}
       >
         {photos.map((photo, index) => (
-          <div key={photo.id} ref={(node) => { cardRefs.current[index] = node }} className="photo-position absolute left-0 top-0" style={{ width: photo.width, zIndex: index + 1 }}>
+          <div key={photo.id} ref={(node) => { cardRefs.current[index] = node }} className="photo-position absolute left-0 top-0" style={{ width: photo.width, zIndex: (index % 20) + 1 }}>
             <motion.button
               type="button"
               data-photo-id={photo.id}
