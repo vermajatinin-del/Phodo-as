@@ -33,7 +33,7 @@ export function PhotoCanvas() {
   const cardRefs = useRef<(HTMLDivElement | null)[]>([])
   const position = useRef({ x: 0, y: 0 })
   const velocity = useRef({ x: 0, y: 0 })
-  const pointer = useRef({ active: false, startX: 0, startY: 0, lastX: 0, lastY: 0, distance: 0 })
+  const pointer = useRef({ active: false, pointerId: -1, startX: 0, startY: 0, lastX: 0, lastY: 0, distance: 0, threshold: 6, photoId: null as string | null })
   const [dragged, setDragged] = useState(false)
   const [isDragging, setIsDragging] = useState(false)
   const [selected, setSelected] = useState<Photo | null>(null)
@@ -172,14 +172,15 @@ export function PhotoCanvas() {
   }, [selected])
 
   const endPointer = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
-    if (!pointer.current.active) return
-    const wasDrag = pointer.current.distance > 6
-    pointer.current.active = false
+    const state = pointer.current
+    if (!state.active || state.pointerId !== event.pointerId) return
+    const distance = Math.max(state.distance, Math.hypot(event.clientX - state.startX, event.clientY - state.startY))
+    const wasDrag = distance > state.threshold
+    state.active = false
     setIsDragging(false)
     if (!wasDrag) {
       velocity.current = { x: 0, y: 0 }
-      const target = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>('[data-photo-id]')
-      const photo = photos.find((item) => item.id === target?.dataset.photoId)
+      const photo = photos.find((item) => item.id === state.photoId)
       if (photo) setSelected(photo)
     }
   }, [])
@@ -198,33 +199,38 @@ export function PhotoCanvas() {
           if (direction) { event.preventDefault(); position.current.x += direction[0]; position.current.y += direction[1]; setDragged(true) }
         }}
         onPointerDown={(event) => {
-          if (event.pointerType !== 'touch' && event.button !== 0) return
-          pointer.current = { active: true, startX: event.clientX, startY: event.clientY, lastX: event.clientX, lastY: event.clientY, distance: 0 }
+          if (pointer.current.active || (event.pointerType !== 'touch' && event.button !== 0)) return
+          const target = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-photo-id]') : null
+          pointer.current = { active: true, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, lastX: event.clientX, lastY: event.clientY, distance: 0, threshold: event.pointerType === 'touch' ? 10 : 6, photoId: target?.dataset.photoId ?? null }
           velocity.current = { x: 0, y: 0 }
           event.currentTarget.setPointerCapture(event.pointerId)
         }}
         onPointerMove={(event) => {
           const state = pointer.current
-          if (!state.active) return
-          const dx = event.clientX - state.lastX
-          const dy = event.clientY - state.lastY
+          if (!state.active || state.pointerId !== event.pointerId) return
+          const wasDrag = state.distance > state.threshold
           state.distance = Math.max(state.distance, Math.hypot(event.clientX - state.startX, event.clientY - state.startY))
-          position.current.x += dx
-          position.current.y += dy
-          velocity.current = { x: dx, y: dy }
+          if (state.distance > state.threshold) {
+            const dx = event.clientX - (wasDrag ? state.lastX : state.startX)
+            const dy = event.clientY - (wasDrag ? state.lastY : state.startY)
+            position.current.x += dx
+            position.current.y += dy
+            velocity.current = { x: dx, y: dy }
+            setDragged(true)
+            setIsDragging(true)
+          }
           state.lastX = event.clientX
           state.lastY = event.clientY
-          if (state.distance > 6) { setDragged(true); setIsDragging(true) }
         }}
         onPointerUp={endPointer}
-        onPointerCancel={() => { pointer.current.active = false; velocity.current = { x: 0, y: 0 }; setIsDragging(false) }}
+        onPointerCancel={(event) => { if (pointer.current.pointerId === event.pointerId) { pointer.current.active = false; velocity.current = { x: 0, y: 0 }; setIsDragging(false) } }}
       >
         {photos.map((photo, index) => (
           <div key={photo.id} ref={(node) => { cardRefs.current[index] = node }} className="photo-position absolute left-0 top-0" style={{ width: photo.width, zIndex: (index % 20) + 1, opacity: loaderStage !== 'done' && loaderPrints.includes(photo) ? 0 : undefined }}>
             <motion.button
               type="button"
               data-photo-id={photo.id}
-              className="photo-card group relative block w-full cursor-inherit rounded-sm text-left focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-foreground"
+              className="photo-card group relative block w-full touch-manipulation cursor-inherit rounded-sm text-left focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-foreground"
               style={{ aspectRatio: photo.aspectRatio }}
               whileHover={reducedMotion ? undefined : { scale: 1.04 }}
               transition={{ duration: 0.22 }}
