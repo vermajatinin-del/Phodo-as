@@ -1,6 +1,6 @@
 'use client'
 
-import { motion, AnimatePresence, useReducedMotion } from 'framer-motion'
+import { motion, AnimatePresence, animate, useMotionValue, useReducedMotion } from 'framer-motion'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { photos, type Photo } from '@/data/photos'
 import Link from 'next/link'
@@ -11,6 +11,7 @@ const FIELD_WIDTH = 3000
 const FIELD_HEIGHT = 2400
 const GRID_COLUMNS = 8
 const GRID_ROWS = 6
+const MIN_GLANCE_SCALE = 0.42
 const mod = (value: number, size: number) => ((value % size) + size) % size
 
 const layout = photos.map((photo, index) => {
@@ -30,6 +31,11 @@ const layout = photos.map((photo, index) => {
 
 export function PhotoCanvas() {
   const canvasRef = useRef<HTMLDivElement>(null)
+  const fieldRef = useRef<HTMLDivElement>(null)
+  const canvasScale = useMotionValue(1)
+  const spring = useRef<{ stop: () => void } | null>(null)
+  const pinch = useRef({ points: new Map<number, { x: number; y: number }>(), active: false, locked: false, distance: 0, startScale: 1, origin: { x: 0, y: 0 } })
+  const [tiles, setTiles] = useState<{ width: number; height: number; columns: number; rows: number } | null>(null)
   const cardRefs = useRef<(HTMLDivElement | null)[]>([])
   const position = useRef({ x: 0, y: 0 })
   const velocity = useRef({ x: 0, y: 0 })
@@ -127,13 +133,16 @@ export function PhotoCanvas() {
       }
       const viewportWidth = canvasRef.current?.clientWidth ?? 0
       const viewportHeight = canvasRef.current?.clientHeight ?? 0
+      const scale = canvasScale.get()
+      const left = pinch.current.origin.x * (1 - 1 / scale) - 350
+      const top = pinch.current.origin.y * (1 - 1 / scale) - 350
       photos.forEach((photo, index) => {
         const node = cardRefs.current[index]
         if (!node) return
         const width = Math.max(FIELD_WIDTH, viewportWidth + 400)
         const height = Math.max(FIELD_HEIGHT, viewportHeight + 400)
-        const x = mod(layout[index].x + position.current.x + 350, width) - 350
-        const y = mod(layout[index].y + position.current.y + 350, height) - 350
+        const x = mod(layout[index].x + position.current.x - left, width) + left
+        const y = mod(layout[index].y + position.current.y - top, height) + top
         const drift = reducedMotion || loaderStageRef.current !== 'done' ? 0 : Math.sin(time / 1800 + index * 1.4) * 3
         node.style.transform = `translate3d(${x}px, ${y + drift}px, 0) rotate(${photo.rotation}deg)`
       })
@@ -141,7 +150,7 @@ export function PhotoCanvas() {
     }
     frame = requestAnimationFrame(animate)
     return () => cancelAnimationFrame(frame)
-  }, [reducedMotion])
+  }, [canvasScale, reducedMotion])
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -171,19 +180,45 @@ export function PhotoCanvas() {
     return () => window.removeEventListener('keydown', onKey)
   }, [selected])
 
-  const endPointer = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
+  const releasePinch = useCallback(() => {
+    pinch.current.active = false
+    spring.current?.stop()
+    if (reducedMotion) {
+      canvasScale.set(1)
+      setTiles(null)
+    } else {
+      spring.current = animate(canvasScale, 1, {
+        type: 'spring', stiffness: 320, damping: 28, mass: 0.8,
+        onComplete: () => setTiles(null),
+      })
+    }
+  }, [canvasScale, reducedMotion])
+
+  useEffect(() => () => spring.current?.stop(), [])
+
+  const endPointer = useCallback((event: React.PointerEvent<HTMLDivElement>, cancelled = false) => {
+    const gesture = pinch.current
+    if (gesture.points.has(event.pointerId)) {
+      gesture.points.delete(event.pointerId)
+      if (gesture.active && gesture.points.size < 2) releasePinch()
+      if (gesture.locked) {
+        if (gesture.points.size === 0) gesture.locked = false
+        return
+      }
+    }
     const state = pointer.current
     if (!state.active || state.pointerId !== event.pointerId) return
     const distance = Math.max(state.distance, Math.hypot(event.clientX - state.startX, event.clientY - state.startY))
     const wasDrag = distance > state.threshold
     state.active = false
     setIsDragging(false)
-    if (!wasDrag) {
+    if (cancelled) velocity.current = { x: 0, y: 0 }
+    if (!cancelled && !wasDrag) {
       velocity.current = { x: 0, y: 0 }
       const photo = photos.find((item) => item.id === state.photoId)
       if (photo) setSelected(photo)
     }
-  }, [])
+  }, [releasePinch])
 
   return (
     <main className="journal relative h-dvh w-screen select-none overflow-hidden bg-background text-foreground">
@@ -199,6 +234,32 @@ export function PhotoCanvas() {
           if (direction) { event.preventDefault(); position.current.x += direction[0]; position.current.y += direction[1]; setDragged(true) }
         }}
         onPointerDown={(event) => {
+          const gesture = pinch.current
+          if (event.pointerType === 'touch' && (window.innerWidth < 768 || window.matchMedia('(pointer: coarse)').matches)) {
+            gesture.points.set(event.pointerId, { x: event.clientX, y: event.clientY })
+            event.currentTarget.setPointerCapture(event.pointerId)
+            if (gesture.points.size === 2 && !gesture.locked) {
+              const [first, second] = Array.from(gesture.points.values())
+              const bounds = event.currentTarget.getBoundingClientRect()
+              gesture.origin = { x: (first.x + second.x) / 2 - bounds.left, y: (first.y + second.y) / 2 - bounds.top }
+              gesture.distance = Math.max(1, Math.hypot(second.x - first.x, second.y - first.y))
+              gesture.startScale = canvasScale.get()
+              gesture.active = true
+              gesture.locked = true
+              pointer.current.active = false
+              velocity.current = { x: 0, y: 0 }
+              setIsDragging(false)
+              setDragged(true)
+              spring.current?.stop()
+              if (fieldRef.current) fieldRef.current.style.transformOrigin = `${gesture.origin.x}px ${gesture.origin.y}px`
+              const width = Math.max(FIELD_WIDTH, event.currentTarget.clientWidth + 400)
+              const height = Math.max(FIELD_HEIGHT, event.currentTarget.clientHeight + 400)
+              setTiles({ width, height, columns: Math.ceil(event.currentTarget.clientWidth / MIN_GLANCE_SCALE / width), rows: Math.ceil(event.currentTarget.clientHeight / MIN_GLANCE_SCALE / height) })
+              return
+            }
+            if (gesture.points.size > 2 && gesture.active) releasePinch()
+            if (gesture.locked) return
+          }
           if (pointer.current.active || (event.pointerType !== 'touch' && event.button !== 0)) return
           const target = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-photo-id]') : null
           pointer.current = { active: true, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, lastX: event.clientX, lastY: event.clientY, distance: 0, threshold: event.pointerType === 'touch' ? 10 : 6, photoId: target?.dataset.photoId ?? null }
@@ -206,6 +267,19 @@ export function PhotoCanvas() {
           event.currentTarget.setPointerCapture(event.pointerId)
         }}
         onPointerMove={(event) => {
+          const gesture = pinch.current
+          if (gesture.points.has(event.pointerId)) {
+            gesture.points.set(event.pointerId, { x: event.clientX, y: event.clientY })
+            if (gesture.active && gesture.points.size === 2) {
+              const [first, second] = Array.from(gesture.points.values())
+              const ratio = Math.hypot(second.x - first.x, second.y - first.y) / gesture.distance
+              const clamped = Math.min(1, Math.max(MIN_GLANCE_SCALE, gesture.startScale * ratio))
+              const t = Math.min(1, (clamped - MIN_GLANCE_SCALE) / 0.1)
+              canvasScale.set(t < 1 ? MIN_GLANCE_SCALE + 0.1 * (2 * t * t - t * t * t) : clamped)
+              return
+            }
+            if (gesture.locked) return
+          }
           const state = pointer.current
           if (!state.active || state.pointerId !== event.pointerId) return
           const wasDrag = state.distance > state.threshold
@@ -222,9 +296,10 @@ export function PhotoCanvas() {
           state.lastX = event.clientX
           state.lastY = event.clientY
         }}
-        onPointerUp={endPointer}
-        onPointerCancel={(event) => { if (pointer.current.pointerId === event.pointerId) { pointer.current.active = false; velocity.current = { x: 0, y: 0 }; setIsDragging(false) } }}
+        onPointerUp={(event) => endPointer(event)}
+        onPointerCancel={(event) => endPointer(event, true)}
       >
+        <motion.div ref={fieldRef} className="absolute inset-0" style={{ scale: canvasScale }}>
         {photos.map((photo, index) => (
           <div key={photo.id} ref={(node) => { cardRefs.current[index] = node }} className="photo-position absolute left-0 top-0" style={{ width: photo.width, zIndex: (index % 20) + 1, opacity: loaderStage !== 'done' && loaderPrints.includes(photo) ? 0 : undefined }}>
             <motion.button
@@ -241,8 +316,17 @@ export function PhotoCanvas() {
               <img src={photo.src} alt={photo.caption} draggable={false} className="h-full w-full rounded-sm object-cover" />
               <span className="photo-label pointer-events-none absolute left-1/2 top-1/2 whitespace-nowrap border border-foreground bg-background px-2.5 py-1 text-[13px] text-foreground opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">{photo.title}</span>
             </motion.button>
+            {tiles && Array.from({ length: tiles.rows * 2 + 1 }, (_, row) => row - tiles.rows).flatMap((row) =>
+              Array.from({ length: tiles.columns * 2 + 1 }, (_, column) => column - tiles.columns).filter((column) => row !== 0 || column !== 0).map((column) => (
+                <div key={`${column},${row}`} aria-hidden="true" className="pointer-events-none absolute left-0 top-0 w-full" style={{ transform: `rotate(${-photo.rotation}deg) translate(${column * tiles.width}px, ${row * tiles.height}px) rotate(${photo.rotation}deg)`, aspectRatio: photo.aspectRatio }}>
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={photo.src} alt="" draggable={false} className="h-full w-full rounded-sm object-cover" />
+                </div>
+              ))
+            )}
           </div>
         ))}
+        </motion.div>
       </div>
 
       <motion.header inert={loaderStage !== 'done'} initial={false} animate={{ opacity: loaderStage === 'done' || loaderStage === 'dispersing' ? 1 : 0 }} transition={{ duration: reducedMotion ? 0.15 : 0.65 }} className="pointer-events-none fixed left-2 top-3 z-30 flex max-w-[352px] flex-col items-start gap-4 rounded-xl bg-background/95 p-4 sm:left-8 sm:top-8 sm:max-w-[452px]">
