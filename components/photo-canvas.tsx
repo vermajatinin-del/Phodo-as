@@ -34,12 +34,12 @@ export function PhotoCanvas() {
   const fieldRef = useRef<HTMLDivElement>(null)
   const canvasScale = useMotionValue(1)
   const spring = useRef<{ stop: () => void } | null>(null)
-  const pinch = useRef({ points: new Map<number, { x: number; y: number }>(), active: false, locked: false, distance: 0, startScale: 1, origin: { x: 0, y: 0 } })
+  const pinch = useRef({ points: new Map<number, { x: number; y: number }>(), active: false, locked: false, distance: 0, startScale: 1, origin: { x: 0, y: 0 }, lastMidpoint: { x: 0, y: 0 } })
   const [tiles, setTiles] = useState<{ width: number; height: number; columns: number; rows: number } | null>(null)
   const cardRefs = useRef<(HTMLDivElement | null)[]>([])
   const position = useRef({ x: 0, y: 0 })
   const velocity = useRef({ x: 0, y: 0 })
-  const pointer = useRef({ active: false, pointerId: -1, startX: 0, startY: 0, lastX: 0, lastY: 0, distance: 0, threshold: 6, photoId: null as string | null })
+  const pointer = useRef({ active: false, pointerId: -1, startX: 0, startY: 0, lastX: 0, lastY: 0, distance: 0, threshold: 6, photoId: null as string | null, continuedPinch: false })
   const [dragged, setDragged] = useState(false)
   const [isDragging, setIsDragging] = useState(false)
   const [selected, setSelected] = useState<Photo | null>(null)
@@ -124,7 +124,7 @@ export function PhotoCanvas() {
     const animate = (time: number) => {
       const elapsed = lastTime ? Math.min((time - lastTime) / 16.67, 3) : 1
       lastTime = time
-      if (!pointer.current.active) {
+      if (!pointer.current.active && !pinch.current.active) {
         position.current.x += velocity.current.x * elapsed
         position.current.y += velocity.current.y * elapsed
         const damping = Math.pow(0.94, elapsed)
@@ -180,9 +180,20 @@ export function PhotoCanvas() {
     return () => window.removeEventListener('keydown', onKey)
   }, [selected])
 
+  const updateOrigin = useCallback((origin: { x: number; y: number }) => {
+    const scale = canvasScale.get()
+    const previous = pinch.current.origin
+    position.current.x += (previous.x - origin.x) * (1 - scale) / scale
+    position.current.y += (previous.y - origin.y) * (1 - scale) / scale
+    pinch.current.origin = origin
+    if (fieldRef.current) fieldRef.current.style.transformOrigin = `${origin.x}px ${origin.y}px`
+  }, [canvasScale])
+
   const releasePinch = useCallback(() => {
     pinch.current.active = false
     spring.current?.stop()
+    const canvas = canvasRef.current
+    if (canvas) updateOrigin({ x: canvas.clientWidth / 2, y: canvas.clientHeight / 2 })
     if (reducedMotion) {
       canvasScale.set(1)
       setTiles(null)
@@ -192,7 +203,7 @@ export function PhotoCanvas() {
         onComplete: () => setTiles(null),
       })
     }
-  }, [canvasScale, reducedMotion])
+  }, [canvasScale, reducedMotion, updateOrigin])
 
   useEffect(() => () => spring.current?.stop(), [])
 
@@ -202,7 +213,14 @@ export function PhotoCanvas() {
       gesture.points.delete(event.pointerId)
       if (gesture.active && gesture.points.size < 2) releasePinch()
       if (gesture.locked) {
-        if (gesture.points.size === 0) gesture.locked = false
+        if (gesture.points.size === 1) {
+          const [pointerId, point] = Array.from(gesture.points.entries())[0]
+          pointer.current = { active: true, pointerId, startX: point.x, startY: point.y, lastX: point.x, lastY: point.y, distance: 0, threshold: 0, photoId: null, continuedPinch: true }
+          velocity.current = { x: 0, y: 0 }
+          gesture.locked = false
+        } else if (gesture.points.size === 0) {
+          gesture.locked = false
+        }
         return
       }
     }
@@ -212,7 +230,7 @@ export function PhotoCanvas() {
     const wasDrag = distance > state.threshold
     state.active = false
     setIsDragging(false)
-    if (cancelled) velocity.current = { x: 0, y: 0 }
+    if (cancelled || state.continuedPinch) velocity.current = { x: 0, y: 0 }
     if (!cancelled && !wasDrag) {
       velocity.current = { x: 0, y: 0 }
       const photo = photos.find((item) => item.id === state.photoId)
@@ -241,7 +259,8 @@ export function PhotoCanvas() {
             if (gesture.points.size === 2 && !gesture.locked) {
               const [first, second] = Array.from(gesture.points.values())
               const bounds = event.currentTarget.getBoundingClientRect()
-              gesture.origin = { x: (first.x + second.x) / 2 - bounds.left, y: (first.y + second.y) / 2 - bounds.top }
+              gesture.lastMidpoint = { x: (first.x + second.x) / 2, y: (first.y + second.y) / 2 }
+              updateOrigin({ x: gesture.lastMidpoint.x - bounds.left, y: gesture.lastMidpoint.y - bounds.top })
               gesture.distance = Math.max(1, Math.hypot(second.x - first.x, second.y - first.y))
               gesture.startScale = canvasScale.get()
               gesture.active = true
@@ -251,7 +270,6 @@ export function PhotoCanvas() {
               setIsDragging(false)
               setDragged(true)
               spring.current?.stop()
-              if (fieldRef.current) fieldRef.current.style.transformOrigin = `${gesture.origin.x}px ${gesture.origin.y}px`
               const width = Math.max(FIELD_WIDTH, event.currentTarget.clientWidth + 400)
               const height = Math.max(FIELD_HEIGHT, event.currentTarget.clientHeight + 400)
               setTiles({ width, height, columns: Math.ceil(event.currentTarget.clientWidth / MIN_GLANCE_SCALE / width), rows: Math.ceil(event.currentTarget.clientHeight / MIN_GLANCE_SCALE / height) })
@@ -262,7 +280,7 @@ export function PhotoCanvas() {
           }
           if (pointer.current.active || (event.pointerType !== 'touch' && event.button !== 0)) return
           const target = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-photo-id]') : null
-          pointer.current = { active: true, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, lastX: event.clientX, lastY: event.clientY, distance: 0, threshold: event.pointerType === 'touch' ? 10 : 6, photoId: target?.dataset.photoId ?? null }
+          pointer.current = { active: true, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, lastX: event.clientX, lastY: event.clientY, distance: 0, threshold: event.pointerType === 'touch' ? 10 : 6, photoId: target?.dataset.photoId ?? null, continuedPinch: false }
           velocity.current = { x: 0, y: 0 }
           event.currentTarget.setPointerCapture(event.pointerId)
         }}
@@ -275,7 +293,12 @@ export function PhotoCanvas() {
               const ratio = Math.hypot(second.x - first.x, second.y - first.y) / gesture.distance
               const clamped = Math.min(1, Math.max(MIN_GLANCE_SCALE, gesture.startScale * ratio))
               const t = Math.min(1, (clamped - MIN_GLANCE_SCALE) / 0.1)
-              canvasScale.set(t < 1 ? MIN_GLANCE_SCALE + 0.1 * (2 * t * t - t * t * t) : clamped)
+              const scale = t < 1 ? MIN_GLANCE_SCALE + 0.1 * (2 * t * t - t * t * t) : clamped
+              const midpoint = { x: (first.x + second.x) / 2, y: (first.y + second.y) / 2 }
+              position.current.x += (midpoint.x - gesture.lastMidpoint.x) / scale
+              position.current.y += (midpoint.y - gesture.lastMidpoint.y) / scale
+              gesture.lastMidpoint = midpoint
+              canvasScale.set(scale)
               return
             }
             if (gesture.locked) return
@@ -285,8 +308,8 @@ export function PhotoCanvas() {
           const wasDrag = state.distance > state.threshold
           state.distance = Math.max(state.distance, Math.hypot(event.clientX - state.startX, event.clientY - state.startY))
           if (state.distance > state.threshold) {
-            const dx = event.clientX - (wasDrag ? state.lastX : state.startX)
-            const dy = event.clientY - (wasDrag ? state.lastY : state.startY)
+            const dx = (event.clientX - (wasDrag ? state.lastX : state.startX)) / canvasScale.get()
+            const dy = (event.clientY - (wasDrag ? state.lastY : state.startY)) / canvasScale.get()
             position.current.x += dx
             position.current.y += dy
             velocity.current = { x: dx, y: dy }
